@@ -1,168 +1,519 @@
 <!DOCTYPE html>
 <html>
 <head>
-    <title>WASM Node Editor</title>
+    <title>Visual Node Editor</title>
     <style>
-        body { font-family: monospace; margin: 20px; }
-        canvas { border: 2px solid #333; image-rendering: pixelated; }
-        .controls { margin: 20px 0; }
-        button { margin: 5px; padding: 8px 12px; font-family: monospace; }
-        .node-list { margin: 10px 0; padding: 10px; background: #f0f0f0; }
-        #log { margin-top: 20px; padding: 10px; background: #000; color: #0f0; font-size: 12px; height: 200px; overflow-y: scroll; }
+        body { margin: 0; font-family: Arial, sans-serif; background: #2a2a2a; color: white; overflow: hidden; }
+        .toolbar { position: fixed; top: 0; left: 0; right: 0; height: 50px; background: #1a1a1a; display: flex; align-items: center; gap: 10px; padding: 0 20px; z-index: 1000; }
+        button { padding: 8px 15px; background: #4a9eff; border: none; border-radius: 4px; color: white; cursor: pointer; }
+        button:hover { background: #6ab7ff; }
+        .canvas-container { position: fixed; top: 50px; left: 0; right: 300px; bottom: 0; background: #333; overflow: hidden; }
+        .node-canvas { position: relative; width: 100%; height: 100%; }
+        .display-panel { position: fixed; top: 50px; right: 0; width: 300px; bottom: 0; background: #1a1a1a; padding: 20px; }
+        .node { position: absolute; background: #3a3a3a; border: 2px solid #555; border-radius: 8px; padding: 15px; min-width: 120px; cursor: move; user-select: none; }
+        .node.selected { border-color: #4a9eff; }
+        .node h4 { margin: 0 0 10px 0; color: #4a9eff; font-size: 12px; }
+        .node input { width: 100%; padding: 4px; background: #1a1a1a; border: 1px solid #555; color: white; border-radius: 2px; font-size: 11px; }
+        .socket { position: absolute; width: 12px; height: 12px; border-radius: 50%; background: #666; border: 2px solid #333; cursor: pointer; z-index: 10; }
+        .socket.output { right: -8px; background: #4a9eff; }
+        .socket.input { left: -8px; background: #ff6a4a; }
+        .socket:hover { transform: scale(1.2); }
+        .socket.connecting { background: #ffff00 !important; }
+        .connection { position: absolute; pointer-events: none; z-index: -1; }
+        .connection path { stroke: #4a9eff; stroke-width: 2; fill: none; }
+        canvas { border: 2px solid #555; image-rendering: pixelated; }
+        .temp-line { position: absolute; pointer-events: none; z-index: 100; }
+        .temp-line path { stroke: #4a9eff; stroke-width: 2; fill: none; stroke-dasharray: 5,5; }
     </style>
 </head>
 <body>
-    <h2>WASM Node-Based Image Generator</h2>
-    
-    <canvas id="canvas" width="256" height="256" style="width: 512px; height: 512px;"></canvas>
-    
-    <div class="controls">
-        <h3>Function Nodes</h3>
-        <button onclick="createNode(0)">Sine Wave</button>
-        <button onclick="createNode(1)">Circle</button>
-        <button onclick="createNode(2)">Noise</button>
-        <button onclick="createNode(3)">Gradient</button>
-        <button onclick="createNode(4)">Checkerboard</button>
-        
-        <h3>Operation Nodes</h3>
-        <button onclick="addNodes()">Add Last Two</button>
-        <button onclick="multiplyNodes()">Multiply Last Two</button>
-        
-        <h3>Display</h3>
-        <button onclick="renderNode()">Render Last Node</button>
-        <button onclick="renderNode(0)">Render Node 0</button>
-        <button onclick="clearLog()">Clear Log</button>
+    <div class="toolbar">
+        <button onclick="addFunctionNode()">Function Node</button>
+        <button onclick="addAddNode()">Add Node</button>
+        <button onclick="addDisplayNode()">Display Node</button>
+        <button onclick="clearAll()">Clear All</button>
     </div>
     
-    <div class="node-list">
-        <strong>Nodes:</strong> <span id="nodeList">None</span>
+    <div class="canvas-container">
+        <div class="node-canvas" id="nodeCanvas">
+            <svg class="connection" id="connections" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none;">
+            </svg>
+            <svg class="temp-line" id="tempLine" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none;">
+            </svg>
+        </div>
     </div>
     
-    <div id="log"></div>
+    <div class="display-panel">
+        <h3>Display Output</h3>
+        <canvas id="displayCanvas" width="256" height="256" style="width: 256px; height: 256px;"></canvas>
+        <div id="nodeInfo" style="margin-top: 20px; font-size: 12px; color: #aaa;">
+            <div>Nodes: <span id="nodeCount">0</span></div>
+            <div>Connections: <span id="connectionCount">0</span></div>
+            <div id="connectionStatus"></div>
+        </div>
+    </div>
 
     <script>
         let wasm;
-        let canvas = document.getElementById('canvas');
-        let ctx = canvas.getContext('2d');
-        let nodeIds = [];
+        let nodes = [];
+        let connections = [];
+        let nextNodeId = 0;
+        let selectedNode = null;
+        let dragOffset = { x: 0, y: 0 };
+        let isDragging = false;
+        let isConnecting = false;
+        let connectingFrom = null;
+        let displayCanvas = document.getElementById('displayCanvas');
+        let displayCtx = displayCanvas.getContext('2d');
 
-        function log(msg) {
-            const logDiv = document.getElementById('log');
-            logDiv.innerHTML += new Date().toLocaleTimeString() + ': ' + msg + '<br>';
-            logDiv.scrollTop = logDiv.scrollHeight;
-            console.log(msg);
-        }
-
-        function updateNodeList() {
-            const nodeList = document.getElementById('nodeList');
-            if (nodeIds.length === 0) {
-                nodeList.textContent = 'None';
-            } else {
-                nodeList.textContent = nodeIds.map((id, idx) => `${idx}: Node${id}`).join(', ');
-            }
+        // Initialize display with black square
+        function initDisplay() {
+            displayCtx.fillStyle = '#000000';
+            displayCtx.fillRect(0, 0, 256, 256);
         }
 
         async function loadWasm() {
             try {
-                log('Loading WASM...');
                 const response = await fetch('nodes.wasm');
                 const result = await WebAssembly.instantiate(await response.arrayBuffer(), {});
                 wasm = result.instance.exports;
                 wasm.init();
-                log('WASM loaded successfully');
-                log('Available functions: ' + Object.keys(wasm).join(', '));
+                initDisplay();
+                console.log('WASM loaded');
             } catch (error) {
-                log('ERROR: ' + error.message);
+                console.error('WASM load error:', error);
+                initDisplay();
             }
         }
 
-        function createNode(funcId) {
-            if (!wasm) { log('WASM not loaded'); return; }
-            
-            const funcNames = ['Sine Wave', 'Circle', 'Noise', 'Gradient', 'Checkerboard'];
-            const id = wasm.create_func(funcId);
-            
-            if (id === -1) {
-                log('ERROR: Failed to create node (max nodes reached?)');
-                return;
-            }
-            
-            nodeIds.push(id);
-            log(`Created ${funcNames[funcId]} node: ${id}`);
-            updateNodeList();
+        function addFunctionNode() {
+            const node = {
+                id: nextNodeId++,
+                type: 'function',
+                x: 100 + Math.random() * 200,
+                y: 100 + Math.random() * 200,
+                expression: 'sin(x)',
+                wasmId: -1,
+                outputs: [{ id: 'out', connections: [] }],
+                inputs: []
+            };
+            nodes.push(node);
+            createNodeElement(node);
+            updateWasm();
+            updateInfo();
         }
 
-        function addNodes() {
-            if (!wasm) { log('WASM not loaded'); return; }
-            if (nodeIds.length < 2) { 
-                log('Need at least 2 nodes to add'); 
-                return; 
-            }
-            
-            const input1 = nodeIds[nodeIds.length - 2];
-            const input2 = nodeIds[nodeIds.length - 1];
-            const id = wasm.create_add(input1, input2);
-            
-            if (id === -1) {
-                log('ERROR: Failed to create add node');
-                return;
-            }
-            
-            nodeIds.push(id);
-            log(`Created ADD node: ${id} (${input1} + ${input2})`);
-            updateNodeList();
+        function addAddNode() {
+            const node = {
+                id: nextNodeId++,
+                type: 'add',
+                x: 300 + Math.random() * 200,
+                y: 100 + Math.random() * 200,
+                wasmId: -1,
+                outputs: [{ id: 'out', connections: [] }],
+                inputs: [{ id: 'in1', connection: null }, { id: 'in2', connection: null }]
+            };
+            nodes.push(node);
+            createNodeElement(node);
+            updateInfo();
         }
 
-        function multiplyNodes() {
-            if (!wasm) { log('WASM not loaded'); return; }
-            if (nodeIds.length < 2) { 
-                log('Need at least 2 nodes to multiply'); 
-                return; 
-            }
-            
-            const input1 = nodeIds[nodeIds.length - 2];
-            const input2 = nodeIds[nodeIds.length - 1];
-            const id = wasm.create_multiply(input1, input2);
-            
-            if (id === -1) {
-                log('ERROR: Failed to create multiply node');
-                return;
-            }
-            
-            nodeIds.push(id);
-            log(`Created MULTIPLY node: ${id} (${input1} * ${input2})`);
-            updateNodeList();
+        function addDisplayNode() {
+            const node = {
+                id: nextNodeId++,
+                type: 'display',
+                x: 500 + Math.random() * 200,
+                y: 100 + Math.random() * 200,
+                wasmId: -1,
+                outputs: [],
+                inputs: [{ id: 'in', connection: null }]
+            };
+            nodes.push(node);
+            createNodeElement(node);
+            updateInfo();
         }
 
-        function renderNode(nodeId) {
-            if (!wasm) { log('WASM not loaded'); return; }
+        function createNodeElement(node) {
+            const nodeEl = document.createElement('div');
+            nodeEl.className = 'node';
+            nodeEl.style.left = node.x + 'px';
+            nodeEl.style.top = node.y + 'px';
+            nodeEl.dataset.nodeId = node.id;
+
+            let content = `<h4>${node.type.toUpperCase()} ${node.id}</h4>`;
             
-            if (nodeId === undefined) {
-                if (nodeIds.length === 0) { 
-                    log('No nodes to render'); 
-                    return; 
+            if (node.type === 'function') {
+                content += `<input type="text" value="${node.expression}" onchange="updateExpression(${node.id}, this.value)" onclick="event.stopPropagation()" placeholder="sin(x)">`;
+            }
+
+            nodeEl.innerHTML = content;
+
+            // Add input sockets
+            node.inputs.forEach((input, idx) => {
+                const socket = document.createElement('div');
+                socket.className = 'socket input';
+                socket.style.top = (30 + idx * 20) + 'px';
+                socket.dataset.nodeId = node.id;
+                socket.dataset.socketId = input.id;
+                socket.dataset.type = 'input';
+                
+                // Use mousedown instead of click for better control
+                socket.addEventListener('mousedown', (e) => {
+                    e.stopPropagation();
+                    handleSocketClick(e, node.id, input.id, 'input');
+                });
+                
+                nodeEl.appendChild(socket);
+            });
+
+            // Add output sockets
+            node.outputs.forEach((output, idx) => {
+                const socket = document.createElement('div');
+                socket.className = 'socket output';
+                socket.style.top = (30 + idx * 20) + 'px';
+                socket.dataset.nodeId = node.id;
+                socket.dataset.socketId = output.id;
+                socket.dataset.type = 'output';
+                
+                // Use mousedown instead of click for better control
+                socket.addEventListener('mousedown', (e) => {
+                    e.stopPropagation();
+                    handleSocketClick(e, node.id, output.id, 'output');
+                });
+                
+                nodeEl.appendChild(socket);
+            });
+
+            // Add drag functionality - only for non-socket areas
+            nodeEl.addEventListener('mousedown', (e) => {
+                if (!e.target.classList.contains('socket') && e.target.tagName !== 'INPUT') {
+                    startDrag(e, node);
                 }
-                nodeId = nodeIds[nodeIds.length - 1];
+            });
+            
+            document.getElementById('nodeCanvas').appendChild(nodeEl);
+        }
+
+function handleSocketClick(e, nodeId, socketId, type) {
+    e.preventDefault();
+    e.stopPropagation();
+    
+    console.log(`Socket clicked: ${type} ${nodeId}.${socketId}, isConnecting: ${isConnecting}`);
+    
+    if (!isConnecting) {
+        // Start connection from output socket
+        if (type === 'output') {
+            isConnecting = true;
+            connectingFrom = { nodeId, socketId, type };
+            
+            // Visual feedback
+            e.target.classList.add('connecting');
+            document.getElementById('connectionStatus').textContent = `Connecting from ${nodeId}.${socketId}... Click input socket to connect`;
+            
+            startTempLine(e);
+            console.log('Started connection from:', connectingFrom);
+        }
+    } else {
+        // Complete connection to input socket
+        if (type === 'input' && connectingFrom.type === 'output' && connectingFrom.nodeId !== nodeId) {
+            console.log(`Creating connection: ${connectingFrom.nodeId}.${connectingFrom.socketId} -> ${nodeId}.${socketId}`);
+            createConnection(connectingFrom.nodeId, connectingFrom.socketId, nodeId, socketId);
+            document.getElementById('connectionStatus').textContent = `Connected ${connectingFrom.nodeId}.${connectingFrom.socketId} -> ${nodeId}.${socketId}`;
+            stopConnecting();
+        } else if (type === 'output') {
+            // Clicked another output - switch connection source
+            document.querySelectorAll('.socket.connecting').forEach(s => s.classList.remove('connecting'));
+            connectingFrom = { nodeId, socketId, type };
+            e.target.classList.add('connecting');
+            document.getElementById('connectionStatus').textContent = `Connecting from ${nodeId}.${socketId}... Click input socket to connect`;
+            console.log('Switched connection source to:', connectingFrom);
+        } else {
+            // Invalid connection attempt
+            document.getElementById('connectionStatus').textContent = 'Invalid connection - same node or wrong socket type';
+            setTimeout(() => {
+                document.getElementById('connectionStatus').textContent = `Still connecting from ${connectingFrom.nodeId}.${connectingFrom.socketId}...`;
+            }, 1500);
+        }
+    }
+}
+
+function createConnection(fromNodeId, fromSocketId, toNodeId, toSocketId) {
+    console.log(`Creating connection: ${fromNodeId}.${fromSocketId} -> ${toNodeId}.${toSocketId}`);
+    
+    // Remove existing connection to input
+    const toNode = nodes.find(n => n.id === toNodeId);
+    const toInput = toNode.inputs.find(i => i.id === toSocketId);
+    if (toInput.connection) {
+        console.log('Removing existing connection to input');
+        removeConnection(toInput.connection.fromNodeId, toInput.connection.fromSocketId, toNodeId, toSocketId);
+    }
+
+    const connection = { fromNodeId, fromSocketId, toNodeId, toSocketId };
+    connections.push(connection);
+    console.log('Added connection, total connections:', connections.length);
+    
+    // Update node references
+    const fromNode = nodes.find(n => n.id === fromNodeId);
+    const fromOutput = fromNode.outputs.find(o => o.id === fromSocketId);
+    fromOutput.connections.push(connection);
+    
+    toInput.connection = connection;
+    
+    console.log('Connection created successfully');
+    updateConnections();
+    updateWasm();
+    updateInfo(); // Make sure this is called
+}
+
+        function removeConnection(fromNodeId, fromSocketId, toNodeId, toSocketId) {
+            connections = connections.filter(c => 
+                !(c.fromNodeId === fromNodeId && c.fromSocketId === fromSocketId && 
+                  c.toNodeId === toNodeId && c.toSocketId === toSocketId)
+            );
+            
+            const fromNode = nodes.find(n => n.id === fromNodeId);
+            const fromOutput = fromNode.outputs.find(o => o.id === fromSocketId);
+            fromOutput.connections = fromOutput.connections.filter(c => 
+                !(c.toNodeId === toNodeId && c.toSocketId === toSocketId)
+            );
+            
+            const toNode = nodes.find(n => n.id === toNodeId);
+            const toInput = toNode.inputs.find(i => i.id === toSocketId);
+            toInput.connection = null;
+        }
+
+        function updateConnections() {
+            const svg = document.getElementById('connections');
+            svg.innerHTML = '';
+            
+            connections.forEach(conn => {
+                const fromEl = document.querySelector(`[data-node-id="${conn.fromNodeId}"]`);
+                const toEl = document.querySelector(`[data-node-id="${conn.toNodeId}"]`);
+                
+                if (fromEl && toEl) {
+                    const fromSocket = fromEl.querySelector(`[data-socket-id="${conn.fromSocketId}"][data-type="output"]`);
+                    const toSocket = toEl.querySelector(`[data-socket-id="${conn.toSocketId}"][data-type="input"]`);
+                    
+                    if (fromSocket && toSocket) {
+                        const fromRect = fromSocket.getBoundingClientRect();
+                        const toRect = toSocket.getBoundingClientRect();
+                        const canvasRect = document.getElementById('nodeCanvas').getBoundingClientRect();
+                        
+                        const x1 = fromRect.left - canvasRect.left + 6;
+                        const y1 = fromRect.top - canvasRect.top + 6;
+                        const x2 = toRect.left - canvasRect.left + 6;
+                        const y2 = toRect.top - canvasRect.top + 6;
+                        
+                        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+                        const dx = Math.abs(x2 - x1) * 0.5;
+                        const d = `M ${x1} ${y1} C ${x1 + dx} ${y1} ${x2 - dx} ${y2} ${x2} ${y2}`;
+                        path.setAttribute('d', d);
+                        svg.appendChild(path);
+                    }
+                }
+            });
+        }
+
+        function startDrag(e, node) {
+            selectedNode = node;
+            isDragging = true;
+            const nodeEl = document.querySelector(`[data-node-id="${node.id}"]`);
+            const rect = nodeEl.getBoundingClientRect();
+            const canvasRect = document.getElementById('nodeCanvas').getBoundingClientRect();
+            dragOffset.x = e.clientX - rect.left;
+            dragOffset.y = e.clientY - rect.top;
+            
+            document.querySelectorAll('.node').forEach(n => n.classList.remove('selected'));
+            nodeEl.classList.add('selected');
+        }
+
+        function startTempLine(e) {
+            document.addEventListener('mousemove', updateTempLine);
+        }
+
+        function updateTempLine(e) {
+            if (!isConnecting || !connectingFrom) return;
+            
+            const canvasRect = document.getElementById('nodeCanvas').getBoundingClientRect();
+            const fromNode = nodes.find(n => n.id === connectingFrom.nodeId);
+            const fromEl = document.querySelector(`[data-node-id="${fromNode.id}"]`);
+            const fromSocket = fromEl.querySelector(`[data-socket-id="${connectingFrom.socketId}"][data-type="output"]`);
+            
+            if (fromSocket) {
+                const fromRect = fromSocket.getBoundingClientRect();
+                
+                const x1 = fromRect.left - canvasRect.left + 6;
+                const y1 = fromRect.top - canvasRect.top + 6;
+                const x2 = e.clientX - canvasRect.left;
+                const y2 = e.clientY - canvasRect.top;
+                
+                const svg = document.getElementById('tempLine');
+                svg.innerHTML = '';
+                const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+                const dx = Math.abs(x2 - x1) * 0.5;
+                const d = `M ${x1} ${y1} C ${x1 + dx} ${y1} ${x2 - dx} ${y2} ${x2} ${y2}`;
+                path.setAttribute('d', d);
+                svg.appendChild(path);
             }
-            
-            wasm.render(nodeId);
-            
-            const ptr = wasm.get_image_ptr();
-            const width = wasm.get_width();
-            const height = wasm.get_height();
-            
-            const imageData = new Uint8ClampedArray(wasm.memory.buffer, ptr, width * height * 4);
-            const imgData = new ImageData(imageData, width, height);
-            
-            ctx.putImageData(imgData, 0, 0);
-            log(`Rendered node: ${nodeId}`);
         }
 
-        function clearLog() {
-            document.getElementById('log').innerHTML = '';
+        function stopConnecting() {
+            isConnecting = false;
+            connectingFrom = null;
+            document.getElementById('tempLine').innerHTML = '';
+            document.removeEventListener('mousemove', updateTempLine);
+            
+            // Remove visual feedback
+            document.querySelectorAll('.socket.connecting').forEach(s => s.classList.remove('connecting'));
         }
 
-        // Load WASM on page load
+        function updateExpression(nodeId, expression) {
+            const node = nodes.find(n => n.id === nodeId);
+            node.expression = expression;
+            updateWasm();
+        }
+
+function updateWasm() {
+    if (!wasm) {
+        console.log('WASM not loaded');
+        return;
+    }
+    
+    console.log('Updating WASM with', nodes.length, 'nodes and', connections.length, 'connections');
+    
+    wasm.init();
+    
+    // Reset all WASM IDs
+    nodes.forEach(node => node.wasmId = -1);
+    
+    // Create function nodes first
+    const functionNodes = nodes.filter(n => n.type === 'function');
+    console.log('Creating', functionNodes.length, 'function nodes');
+    
+    functionNodes.forEach(node => {
+        const encoder = new TextEncoder();
+        const bytes = encoder.encode(node.expression + '\0');
+        const ptr = 1024 + node.id * 256;
+        const memory = new Uint8Array(wasm.memory.buffer);
+        memory.set(bytes, ptr);
+        
+        node.wasmId = wasm.create_function_node(ptr);
+        console.log(`Function node ${node.id} created with WASM ID ${node.wasmId}`);
+    });
+    
+    // Create add nodes that have both inputs connected
+    const addNodes = nodes.filter(n => n.type === 'add');
+    console.log('Processing', addNodes.length, 'add nodes');
+    
+    addNodes.forEach(node => {
+        const input1 = node.inputs[0].connection;
+        const input2 = node.inputs[1].connection;
+        
+        if (input1 && input2) {
+            const fromNode1 = nodes.find(n => n.id === input1.fromNodeId);
+            const fromNode2 = nodes.find(n => n.id === input2.fromNodeId);
+            
+            if (fromNode1 && fromNode2 && fromNode1.wasmId !== -1 && fromNode2.wasmId !== -1) {
+                node.wasmId = wasm.create_add_node(fromNode1.wasmId, fromNode2.wasmId);
+                console.log(`Add node ${node.id} created with WASM ID ${node.wasmId}, inputs: ${fromNode1.wasmId}, ${fromNode2.wasmId}`);
+            } else {
+                console.log(`Add node ${node.id} missing inputs or invalid WASM IDs`);
+            }
+        } else {
+            console.log(`Add node ${node.id} missing connections`);
+        }
+    });
+    
+    // Update display nodes
+    const displayNodes = nodes.filter(n => n.type === 'display');
+    console.log('Processing', displayNodes.length, 'display nodes');
+    
+    displayNodes.forEach(displayNode => {
+        const inputConnection = displayNode.inputs[0].connection;
+        if (inputConnection) {
+            const sourceNode = nodes.find(n => n.id === inputConnection.fromNodeId);
+            
+            if (sourceNode && sourceNode.wasmId !== -1) {
+                console.log(`Rendering from node ${sourceNode.id} (WASM ID ${sourceNode.wasmId})`);
+                wasm.render_node(sourceNode.wasmId);
+                
+                const ptr = wasm.get_display_ptr();
+                const width = wasm.get_width();
+                const height = wasm.get_height();
+                
+                const imageData = new Uint8ClampedArray(wasm.memory.buffer, ptr, width * height * 4);
+                const imgData = new ImageData(imageData, width, height);
+                
+                displayCtx.putImageData(imgData, 0, 0);
+                console.log('Display updated');
+            } else {
+                console.log('Display node source invalid');
+            }
+        } else {
+            console.log('Display node not connected');
+        }
+    });
+}
+
+function updateInfo() {
+    document.getElementById('nodeCount').textContent = nodes.length;
+    document.getElementById('connectionCount').textContent = connections.length;
+    console.log(`Info updated: ${nodes.length} nodes, ${connections.length} connections`);
+}
+
+
+        function clearAll() {
+            nodes = [];
+            connections = [];
+            nextNodeId = 0;
+            document.getElementById('nodeCanvas').innerHTML = `
+                <svg class="connection" id="connections" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none;"></svg>
+                <svg class="temp-line" id="tempLine" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none;"></svg>
+            `;
+            initDisplay();
+            updateInfo();
+            document.getElementById('connectionStatus').textContent = '';
+        }
+
+        // Mouse events - FIXED VERSION
+document.addEventListener('mousemove', (e) => {
+    if (isDragging && selectedNode) {
+        const canvasRect = document.getElementById('nodeCanvas').getBoundingClientRect();
+        selectedNode.x = e.clientX - canvasRect.left - dragOffset.x;
+        selectedNode.y = e.clientY - canvasRect.top - dragOffset.y;
+        
+        const nodeEl = document.querySelector(`[data-node-id="${selectedNode.id}"]`);
+        nodeEl.style.left = selectedNode.x + 'px';
+        nodeEl.style.top = selectedNode.y + 'px';
+        
+        updateConnections();
+    }
+});
+
+// Remove the global mouseup handler that was cancelling connections
+document.addEventListener('mouseup', (e) => {
+    if (isDragging) {
+        isDragging = false;
+        selectedNode = null;
+    }
+    // DON'T cancel connections here - let socket clicks handle it
+});
+
+// Only cancel connections on canvas clicks, not everywhere
+document.getElementById('nodeCanvas').addEventListener('click', (e) => {
+    if (e.target.id === 'nodeCanvas' && isConnecting) {
+        stopConnecting();
+        document.getElementById('connectionStatus').textContent = 'Connection cancelled - clicked canvas';
+    }
+});
+
+
+        document.addEventListener('click', (e) => {
+            if (e.target.id === 'nodeCanvas' || e.target.classList.contains('canvas-container')) {
+                stopConnecting();
+            }
+        });
+
         loadWasm();
     </script>
 </body>
