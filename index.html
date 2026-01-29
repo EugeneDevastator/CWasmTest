@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>WASM Node Editor</title>
+    <style>
+        body { font-family: monospace; margin: 20px; }
+        canvas { border: 2px solid #333; image-rendering: pixelated; }
+        .controls { margin: 20px 0; }
+        button { margin: 5px; padding: 8px 12px; font-family: monospace; }
+        .node-list { margin: 10px 0; padding: 10px; background: #f0f0f0; }
+        #log { margin-top: 20px; padding: 10px; background: #000; color: #0f0; font-size: 12px; height: 200px; overflow-y: scroll; }
+    </style>
+</head>
+<body>
+    <h2>WASM Node-Based Image Generator</h2>
+    
+    <canvas id="canvas" width="256" height="256" style="width: 512px; height: 512px;"></canvas>
+    
+    <div class="controls">
+        <h3>Function Nodes</h3>
+        <button onclick="createNode(0)">Sine Wave</button>
+        <button onclick="createNode(1)">Circle</button>
+        <button onclick="createNode(2)">Noise</button>
+        <button onclick="createNode(3)">Gradient</button>
+        <button onclick="createNode(4)">Checkerboard</button>
+        
+        <h3>Operation Nodes</h3>
+        <button onclick="addNodes()">Add Last Two</button>
+        <button onclick="multiplyNodes()">Multiply Last Two</button>
+        
+        <h3>Display</h3>
+        <button onclick="renderNode()">Render Last Node</button>
+        <button onclick="renderNode(0)">Render Node 0</button>
+        <button onclick="clearLog()">Clear Log</button>
+    </div>
+    
+    <div class="node-list">
+        <strong>Nodes:</strong> <span id="nodeList">None</span>
+    </div>
+    
+    <div id="log"></div>
+
+    <script>
+        let wasm;
+        let canvas = document.getElementById('canvas');
+        let ctx = canvas.getContext('2d');
+        let nodeIds = [];
+
+        function log(msg) {
+            const logDiv = document.getElementById('log');
+            logDiv.innerHTML += new Date().toLocaleTimeString() + ': ' + msg + '<br>';
+            logDiv.scrollTop = logDiv.scrollHeight;
+            console.log(msg);
+        }
+
+        function updateNodeList() {
+            const nodeList = document.getElementById('nodeList');
+            if (nodeIds.length === 0) {
+                nodeList.textContent = 'None';
+            } else {
+                nodeList.textContent = nodeIds.map((id, idx) => `${idx}: Node${id}`).join(', ');
+            }
+        }
+
+        async function loadWasm() {
+            try {
+                log('Loading WASM...');
+                const response = await fetch('nodes.wasm');
+                const result = await WebAssembly.instantiate(await response.arrayBuffer(), {});
+                wasm = result.instance.exports;
+                wasm.init();
+                log('WASM loaded successfully');
+                log('Available functions: ' + Object.keys(wasm).join(', '));
+            } catch (error) {
+                log('ERROR: ' + error.message);
+            }
+        }
+
+        function createNode(funcId) {
+            if (!wasm) { log('WASM not loaded'); return; }
+            
+            const funcNames = ['Sine Wave', 'Circle', 'Noise', 'Gradient', 'Checkerboard'];
+            const id = wasm.create_func(funcId);
+            
+            if (id === -1) {
+                log('ERROR: Failed to create node (max nodes reached?)');
+                return;
+            }
+            
+            nodeIds.push(id);
+            log(`Created ${funcNames[funcId]} node: ${id}`);
+            updateNodeList();
+        }
+
+        function addNodes() {
+            if (!wasm) { log('WASM not loaded'); return; }
+            if (nodeIds.length < 2) { 
+                log('Need at least 2 nodes to add'); 
+                return; 
+            }
+            
+            const input1 = nodeIds[nodeIds.length - 2];
+            const input2 = nodeIds[nodeIds.length - 1];
+            const id = wasm.create_add(input1, input2);
+            
+            if (id === -1) {
+                log('ERROR: Failed to create add node');
+                return;
+            }
+            
+            nodeIds.push(id);
+            log(`Created ADD node: ${id} (${input1} + ${input2})`);
+            updateNodeList();
+        }
+
+        function multiplyNodes() {
+            if (!wasm) { log('WASM not loaded'); return; }
+            if (nodeIds.length < 2) { 
+                log('Need at least 2 nodes to multiply'); 
+                return; 
+            }
+            
+            const input1 = nodeIds[nodeIds.length - 2];
+            const input2 = nodeIds[nodeIds.length - 1];
+            const id = wasm.create_multiply(input1, input2);
+            
+            if (id === -1) {
+                log('ERROR: Failed to create multiply node');
+                return;
+            }
+            
+            nodeIds.push(id);
+            log(`Created MULTIPLY node: ${id} (${input1} * ${input2})`);
+            updateNodeList();
+        }
+
+        function renderNode(nodeId) {
+            if (!wasm) { log('WASM not loaded'); return; }
+            
+            if (nodeId === undefined) {
+                if (nodeIds.length === 0) { 
+                    log('No nodes to render'); 
+                    return; 
+                }
+                nodeId = nodeIds[nodeIds.length - 1];
+            }
+            
+            wasm.render(nodeId);
+            
+            const ptr = wasm.get_image_ptr();
+            const width = wasm.get_width();
+            const height = wasm.get_height();
+            
+            const imageData = new Uint8ClampedArray(wasm.memory.buffer, ptr, width * height * 4);
+            const imgData = new ImageData(imageData, width, height);
+            
+            ctx.putImageData(imgData, 0, 0);
+            log(`Rendered node: ${nodeId}`);
+        }
+
+        function clearLog() {
+            document.getElementById('log').innerHTML = '';
+        }
+
+        // Load WASM on page load
+        loadWasm();
+    </script>
+</body>
+</html>
